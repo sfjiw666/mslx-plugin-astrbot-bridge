@@ -28,7 +28,7 @@ public class MSLXPluginEntry : IPlugin
     public string MinSDKVersion => "1.7.6";
     public string Developer => "sfjiw";
     public string AuthorUrl => "http://mcsp.odn.cc/";
-    public string PluginUrl => "https://github.com/sfjiw666/mslx_astrbot_bridge";
+    public string PluginUrl => "https://github.com/sfjiw666/mslx-plugin-astrbot-bridge";
     public PluginMultiNodeSupport SupportsMultiNode => PluginMultiNodeSupport.Supported;
 
     public void OnPluginInitialize(IServiceProvider serviceProvider)
