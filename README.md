@@ -1,4 +1,10 @@
-# mslx-plugin-astrbot-bridge
+<div align="center">
+  <img src="./Frontend/public/icon.png" width="128" alt="MSLX AstrBot Bridge" />
+  <h1>mslx-plugin-astrbot-bridge</h1>
+  <p><i>AstrBot x MSLX 联动桥接插件（MSLX 开服器端）</i></p>
+</div>
+
+---
 
 AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露一套**自带鉴权**的桥接 REST API，
 让机器人在聊天中远程执行：实例启停 / 重启 / 强杀、状态与玩家查询、控制台日志与指令、实例创建 / 删除、
