@@ -153,17 +153,55 @@ const saveConfig = async () => {
 };
 
 // ============ 令牌操作 ============
+// 经典 execCommand 复制降级方案：MSLX 面板常通过局域网 HTTP 访问，
+// 此时 navigator.clipboard（Clipboard API）仅在安全上下文（HTTPS/localhost）存在，会直接 undefined。
+function legacyCopy(text: string): boolean {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  ta.style.top = '0';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try {
+    ta.setSelectionRange(0, text.length);
+  } catch {
+    // 部分环境不支持 setSelectionRange，select() 已足够
+  }
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
 const copyText = async (text: string, label: string) => {
   if (!text) {
     MessagePlugin.warning(`${label}为空`);
     return;
   }
-  try {
-    await navigator.clipboard.writeText(text);
-    MessagePlugin.success(`${label}已复制到剪贴板`);
-  } catch {
-    MessagePlugin.error('复制失败，请手动选择复制');
+  // 1) 优先 Clipboard API（安全上下文）
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      MessagePlugin.success(`${label}已复制到剪贴板`);
+      return;
+    } catch {
+      // 权限被拒等场景，落入降级方案
+    }
   }
+  // 2) execCommand 降级（HTTP / 旧浏览器）
+  if (legacyCopy(text)) {
+    MessagePlugin.success(`${label}已复制到剪贴板`);
+    return;
+  }
+  MessagePlugin.error('当前浏览器环境无法自动复制，请手动选中文本复制');
 };
 
 const regenerateDialogVisible = ref(false);
@@ -276,11 +314,7 @@ onMounted(() => {
               {{ maskedToken }}
             </code>
             <div class="flex items-center gap-1 shrink-0">
-              <t-button
-                variant="text"
-                size="small"
-                @click="copyText(tokenVisible ? config.token : '', '令牌（请先点眼睛显示）')"
-              >
+              <t-button variant="text" size="small" @click="copyText(config.token, '桥接令牌')">
                 <template #icon><copy-icon /></template>
               </t-button>
               <t-button variant="text" size="small" @click="tokenVisible = !tokenVisible">
