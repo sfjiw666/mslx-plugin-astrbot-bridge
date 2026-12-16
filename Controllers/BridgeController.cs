@@ -20,12 +20,14 @@ public class BridgeController : ControllerBase
     private readonly IInstanceLifecycleService _lifecycle;
     private readonly IInstanceConsoleService _console;
     private readonly BridgeState _state;
+    private readonly TunnelService _tunnels;
 
-    public BridgeController(IInstanceLifecycleService lifecycle, IInstanceConsoleService console, BridgeState state)
+    public BridgeController(IInstanceLifecycleService lifecycle, IInstanceConsoleService console, BridgeState state, TunnelService tunnels)
     {
         _lifecycle = lifecycle;
         _console = console;
         _state = state;
+        _tunnels = tunnels;
     }
 
     // ==================== 基础 ====================
@@ -77,14 +79,43 @@ public class BridgeController : ControllerBase
             }
         }
 
+        var tunnelList = _tunnels.GetTunnels();
         return Json(new
         {
             totalInstances = list.Count,
             runningInstances = runningCount,
             startingInstances = startingCount,
+            totalTunnels = tunnelList.Count,
+            runningTunnels = tunnelList.Count(t => t.Running),
             running = running,
             nodeMode = IsSlaveMode() ? "slave" : "master"
         });
+    }
+
+    // ==================== 隧道查询 ====================
+
+    /// <summary>获取隧道管理中的全部 FRP 隧道（含运行状态与公网连接地址）。</summary>
+    [HttpGet("tunnels")]
+    public IActionResult GetTunnels()
+    {
+        var auth = _state.AuthorizeBridgeRequest(HttpContext);
+        if (auth.Code != BridgeState.AuthCode.Allowed) return AuthError(auth);
+
+        var tunnels = _tunnels.GetTunnels();
+        return Json(tunnels.Select(_tunnels.ToJson).ToList());
+    }
+
+    /// <summary>获取单个隧道详情（含代理与公网连接地址）。</summary>
+    [HttpGet("tunnels/{id:long}")]
+    public IActionResult GetTunnel(long id)
+    {
+        var auth = _state.AuthorizeBridgeRequest(HttpContext);
+        if (auth.Code != BridgeState.AuthCode.Allowed) return AuthError(auth);
+
+        if (id <= 0 || id > int.MaxValue) return JsonError(400, "隧道 ID 不合法");
+        var tunnel = _tunnels.GetTunnel((int)id);
+        if (tunnel == null) return JsonError(404, $"找不到 ID 为 {id} 的隧道");
+        return Json(_tunnels.ToJson(tunnel));
     }
 
     // ==================== 事件流 ====================
@@ -114,7 +145,8 @@ public class BridgeController : ControllerBase
         if (auth.Code != BridgeState.AuthCode.Allowed) return AuthError(auth);
 
         var list = SDK.MSLX.Config.Servers.GetServerList();
-        var data = list.Select(s => BuildServerSummary(s)).ToList();
+        var tunnelCache = _tunnels.GetTunnels();
+        var data = list.Select(s => BuildServerSummary(s, tunnelCache)).ToList();
         return Json(data);
     }
 
@@ -131,6 +163,7 @@ public class BridgeController : ControllerBase
         var instanceId = (uint)server.ID;
         var (status, desc) = _lifecycle.GetServerStatus(instanceId);
         bool running = status == 2;
+        var tunnelInfo = _tunnels.BuildServerTunnels(server.BindFrpId, null, ReadServerPorts(server));
 
         return Json(new
         {
@@ -146,6 +179,9 @@ public class BridgeController : ControllerBase
             runOnStartup = server.RunOnStartup,
             stopCommand = server.StopCommand,
             bindFrpId = server.BindFrpId,
+            tunnels = tunnelInfo.Tunnels,
+            addresses = tunnelInfo.Addresses,
+            publicAddresses = tunnelInfo.PublicAddresses,
             status,
             statusText = desc,
             running,
@@ -465,11 +501,12 @@ public class BridgeController : ControllerBase
 
     // ==================== 私有工具 ====================
 
-    private object BuildServerSummary(McServerInfo.ServerInfo s)
+    private object BuildServerSummary(McServerInfo.ServerInfo s, List<TunnelInfo>? tunnelCache = null)
     {
         var instanceId = (uint)s.ID;
         var (status, desc) = _lifecycle.GetServerStatus(instanceId);
         bool running = status == 2;
+        var tunnelInfo = _tunnels.BuildServerTunnels(s.BindFrpId, tunnelCache, ReadServerPorts(s));
         return new
         {
             id = s.ID,
@@ -479,7 +516,9 @@ public class BridgeController : ControllerBase
             statusText = desc,
             running,
             uptimeSeconds = running ? (long)_lifecycle.GetServerUptime(instanceId).TotalSeconds : 0,
-            onlinePlayers = running ? _lifecycle.GetOnlinePlayers(instanceId).Count : 0
+            onlinePlayers = running ? _lifecycle.GetOnlinePlayers(instanceId).Count : 0,
+            bindFrpId = s.BindFrpId,
+            publicAddresses = tunnelInfo.PublicAddresses
         };
     }
 
@@ -512,6 +551,67 @@ public class BridgeController : ControllerBase
             if (!expectedRunning && status == 0) return true;
         }
         return false;
+    }
+
+    /// <summary>读取实例用于匹配内网穿透隧道的本地端口（server.properties 的 server-port 等，兜底 25565）。</summary>
+    private static List<int> ReadServerPorts(McServerInfo.ServerInfo s)
+    {
+        var ports = new List<int>();
+        void Add(int p)
+        {
+            if (p > 0 && p <= 65535 && !ports.Contains(p)) ports.Add(p);
+        }
+
+        try
+        {
+            string relative = string.IsNullOrWhiteSpace(s.ServerPropertiesPath)
+                ? "server.properties"
+                : s.ServerPropertiesPath!;
+            string propsPath = Path.IsPathRooted(relative) ? relative : Path.Combine(s.Base, relative);
+            if (System.IO.File.Exists(propsPath))
+            {
+                foreach (string line in System.IO.File.ReadLines(propsPath))
+                {
+                    string t = line.Trim();
+                    if (t.Length == 0 || t.StartsWith('#') || t.StartsWith('!')) continue;
+                    int eq = t.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string key = t[..eq].Trim();
+                    if (!key.Equals("server-port", StringComparison.OrdinalIgnoreCase)
+                        && !key.Equals("query.port", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (int.TryParse(t[(eq + 1)..].Trim(), out int val)) Add(val);
+                }
+            }
+        }
+        catch
+        {
+            // 读取失败时继续走兜底逻辑
+        }
+
+        // Docker 实例：FRP 通常指向宿主机映射端口（-p host:container）
+        try
+        {
+            bool isDocker = string.Equals(s.Java, "docker-java", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(s.Java, "docker-custom", StringComparison.OrdinalIgnoreCase);
+            if (isDocker && !string.IsNullOrWhiteSpace(s.DockerPorts) && s.DockerPorts.Trim() != "0")
+            {
+                foreach (string mapping in s.DockerPorts.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string m = mapping.Trim().Split('/')[0];
+                    int colon = m.IndexOf(':');
+                    string hostPart = colon > 0 ? m[..colon] : m;
+                    if (int.TryParse(hostPart.Trim(), out int p)) Add(p);
+                }
+            }
+        }
+        catch
+        {
+            // 忽略 Docker 端口解析异常
+        }
+
+        if (ports.Count == 0) Add(25565);
+        return ports;
     }
 
     private static bool ReadEulaAgreed(string baseDir)

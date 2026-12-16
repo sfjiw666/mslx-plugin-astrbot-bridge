@@ -8,7 +8,9 @@
 
 AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露一套**自带鉴权**的桥接 REST API，
 让机器人在聊天中远程执行：实例启停 / 重启 / 强杀、状态与玩家查询、控制台日志与指令、实例创建 / 删除、
-生命周期事件轮询等操作。
+隧道管理信息（FRP 隧道列表 / 运行状态 / 公网连接地址）查询、生命周期事件轮询等操作。
+
+**开发商**：梦创 ｜ **QQ 交流群**：167017318（问题反馈、功能建议、交流围观均可）
 
 配套的 AstrBot 端插件为 `astrbot_plugin_mslx`。
 
@@ -29,9 +31,11 @@ AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/bridge/ping` | 连通性测试 |
-| GET | `/bridge/host` | 宿主概览（实例总数 / 运行数） |
-| GET | `/bridge/servers` | 实例列表（含状态摘要） |
-| GET | `/bridge/servers/{id}` | 实例详情（状态 / 玩家 / EULA / 内存等） |
+| GET | `/bridge/host` | 宿主概览（实例总数 / 运行数 / 隧道总数 / 运行中隧道数） |
+| GET | `/bridge/servers` | 实例列表（含状态摘要与已绑定的公网地址 `publicAddresses`） |
+| GET | `/bridge/servers/{id}` | 实例详情（状态 / 玩家 / EULA / 内存 / 绑定隧道 `tunnels` / 连接地址 `addresses` / `publicAddresses` 等） |
+| GET | `/bridge/tunnels` | 隧道管理列表（隧道名称 / 提供者 / 运行状态 / 标签 / 代理与公网连接地址） |
+| GET | `/bridge/tunnels/{id}` | 单个隧道详情（含 `proxies` 与 `publicAddresses`） |
 | POST | `/bridge/servers/{id}/start` | 启动 `{skip_eula?, wait_seconds?}`（0-180s，等待就绪） |
 | POST | `/bridge/servers/{id}/stop` | 优雅停止 `{wait_seconds?}` |
 | POST | `/bridge/servers/{id}/kill` | 强制终止 |
@@ -42,6 +46,22 @@ AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露
 | POST | `/bridge/servers` | 创建实例 `{name, base_dir?, java_path?, core_path?, min_memory_mb?, max_memory_mb?, args?, stop_command?, agree_eula?, auto_start?}` |
 | DELETE | `/bridge/servers/{id}?deleteFiles=false` | 删除实例（默认禁用，需面板开启） |
 | GET | `/bridge/events?sinceId=0` | 生命周期事件流（AstrBot 轮询推送用） |
+
+### 隧道与连接地址说明
+
+- MSLX 上的服务器通常没有独立公网 IP，对外连接依赖「隧道管理」中的内网穿透隧道（FRP）。
+  隧道数据直接读取宿主 SDK（`FrpList` 配置 + 隧道进程状态），并解析 `Configs/Frpc/{id}/frpc.toml`
+  得到与 MSLX「隧道管理」页面一致的连接地址：`remoteAddressMain`（主地址 / xtcp 房间密钥）、
+  `remoteAddressBackup`（备用地址）、`localAddress`（本地映射地址）。
+- 实例的隧道关联规则：
+  1. 优先使用实例配置的 `BindFrpId`（逗号分隔的隧道 ID），对应条目 `matchedBy: "bind"`；
+  2. 若未绑定隧道（或绑定隧道解析不到可用地址），则按实例本地端口自动匹配隧道代理的 `localAddress` 端口
+     （读取 `server.properties` 的 `server-port` / `query.port`，Docker 实例同时读取 `DockerPorts` 宿主机映射端口，
+     都缺失时兜底 25565），对应条目 `matchedBy: "port"`。
+- `addresses` 为逐代理明细（含 `tunnelName` / `tunnelRunning` / `matchedBy` / `isP2P`），
+  `publicAddresses` 为非 P2P 代理的主连接地址列表。
+- 目前仅解析 TOML 格式配置（`ini`/`cmd` 隧道返回提示信息，与宿主隧道管理页行为一致）；
+  P2P（xtcp）隧道的 `remoteAddressMain` 为房间密钥而非可拨号地址。
 
 示例：
 

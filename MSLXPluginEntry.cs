@@ -22,8 +22,8 @@ public class MSLXPluginEntry : IPlugin
     public string Name => "AstrBot 联动桥接";
     public string Description =>
         "为 AstrBot 机器人提供安全的远程控制桥接 API：在聊天中用自然语言即可启动/停止/重启服务器、查询状态与玩家、" +
-        "创建实例、发送控制台指令，并可将实例生命周期事件反向推送给机器人。";
-    public string Version => "1.0.0";
+        "读取隧道管理信息与服务器公网地址、创建实例、发送控制台指令，并可将实例生命周期事件反向推送给机器人。";
+    public string Version => "1.1.1";
     public string Icon => "icon.png";
     public string MinSDKVersion => "1.7.6";
     public string Developer => "sfjiw";
@@ -67,6 +67,7 @@ public class MSLXPluginEntry : IPlugin
     public void OnRegisterServices(IServiceCollection services)
     {
         services.AddSingleton<BridgeState>();
+        services.AddSingleton<TunnelService>();
     }
 
     // ============ 事件处理（宿主主线程同步调用，一切耗时逻辑丢入 Task.Run） ============
