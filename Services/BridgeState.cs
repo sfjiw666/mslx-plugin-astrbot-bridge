@@ -34,6 +34,13 @@ public class BridgeState
     private readonly ConcurrentQueue<BridgeEventEntry> _eventQueue = new();
     private long _eventSeq;
 
+    // ---- 玩家聊天流（供 AstrBot 轮询转发到群聊） ----
+    private readonly ConcurrentQueue<BridgeChatEntry> _chatQueue = new();
+    private long _chatSeq;
+
+    /// <summary>本次插件进程的聊天流标识；桥接/宿主重启后会变化，客户端据此重置游标。</summary>
+    public string ChatStreamId { get; } = Guid.NewGuid().ToString("N");
+
     // ---- 速率限制（每 IP 固定窗口） ----
     private sealed class RateWindow
     {
@@ -340,6 +347,34 @@ public class BridgeState
     {
         return _eventQueue.LastOrDefault()?.Id ?? 0;
     }
+
+    // ==================== 玩家聊天流 ====================
+
+    public void AppendChat(uint instanceId, string player, string message, DateTime? time = null)
+    {
+        long id = Interlocked.Increment(ref _chatSeq);
+        var entry = new BridgeChatEntry(
+            Id: id,
+            Time: (time ?? DateTime.Now).ToString("yyyy-MM-dd HH:mm:ss"),
+            InstanceId: instanceId,
+            Player: player,
+            Message: message);
+        _chatQueue.Enqueue(entry);
+
+        // 聊天流最多保留 1000 条，防止内存无限增长
+        while (_chatQueue.Count > 1000 && _chatQueue.TryDequeue(out _)) { }
+    }
+
+    /// <summary>拉取自 sinceId 之后的玩家聊天（升序，最多返回 limit 条）。</summary>
+    public List<BridgeChatEntry> GetChatSince(long sinceId, int limit = 200)
+    {
+        return _chatQueue.Where(e => e.Id > sinceId).Take(limit).ToList();
+    }
+
+    public long GetLatestChatId()
+    {
+        return _chatQueue.LastOrDefault()?.Id ?? _chatSeq;
+    }
 }
 
 // ==================== 数据模型 ====================
@@ -358,4 +393,11 @@ public sealed record BridgeEventEntry(
     string Time,
     string Type,
     string InstanceId,
+    string Message);
+
+public sealed record BridgeChatEntry(
+    long Id,
+    string Time,
+    uint InstanceId,
+    string Player,
     string Message);

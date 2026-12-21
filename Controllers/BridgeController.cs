@@ -118,6 +118,71 @@ public class BridgeController : ControllerBase
         return Json(_tunnels.ToJson(tunnel));
     }
 
+    /// <summary>拉取玩家聊天消息（AstrBot 轮询转发到对应群聊）。sinceId 之后的消息按升序返回。</summary>
+    [HttpGet("chat")]
+    public IActionResult GetChat([FromQuery] long sinceId = 0, [FromQuery] int limit = 200)
+    {
+        var auth = _state.AuthorizeBridgeRequest(HttpContext);
+        if (auth.Code != BridgeState.AuthCode.Allowed) return AuthError(auth);
+
+        limit = Math.Clamp(limit, 1, 500);
+        var messages = _state.GetChatSince(sinceId, limit);
+
+        var names = new Dictionary<uint, string>();
+        try
+        {
+            foreach (var s in SDK.MSLX.Config.Servers.GetServerList())
+                names[(uint)s.ID] = s.Name;
+        }
+        catch
+        {
+            // 仅用于补充实例名称，读取失败不影响消息转发
+        }
+
+        return Json(new
+        {
+            streamId = _state.ChatStreamId,
+            currentId = _state.GetLatestChatId(),
+            latestId = messages.Count > 0 ? messages[^1].Id : _state.GetLatestChatId(),
+            messages = messages.Select(m => new
+            {
+                id = m.Id,
+                time = m.Time,
+                instanceId = m.InstanceId,
+                instanceName = names.TryGetValue(m.InstanceId, out var name) ? name : "",
+                player = m.Player,
+                message = m.Message
+            })
+        });
+    }
+
+    /// <summary>将群聊消息发送到实例游戏内聊天（以 say 指令广播，固定格式 [群聊] 发送者: 内容）。</summary>
+    [HttpPost("servers/{id:long}/chat")]
+    public IActionResult SendChatToServer(long id, [FromBody] ChatMessageRequest? request)
+    {
+        var auth = _state.AuthorizeBridgeRequest(HttpContext);
+        if (auth.Code != BridgeState.AuthCode.Allowed) return AuthError(auth);
+
+        if (request == null || string.IsNullOrWhiteSpace(request.Message))
+            return JsonError(400, "缺少 message 字段");
+
+        var server = FindServer(id, out var err);
+        if (server == null) return err!;
+        var instanceId = (uint)server.ID;
+
+        var (status, _) = _lifecycle.GetServerStatus(instanceId);
+        if (status != 2) return JsonError(409, $"实例 [{server.Name}] 当前未在运行，无法发送聊天消息");
+
+        if (!InGameChatCommand.TryBuildSayCommand(request.Sender, request.Message, out string command))
+            return JsonError(400, "消息内容不能为空");
+
+        bool sent = _console.SendCommand(instanceId, command, repeatCommandToLog: true);
+        _state.RecordAudit("chat_to_server", instanceId, sent, auth.ClientIp, "bridge", command);
+        if (!sent) return JsonError(400, "聊天消息发送失败（实例可能不支持标准输入）");
+
+        return JsonMessage($"已将群聊消息发送到实例 [{server.Name}] 的游戏内聊天");
+    }
+
     // ==================== 事件流 ====================
 
     /// <summary>拉取实例生命周期事件（AstrBot 轮询用）。sinceId 之后的事件按升序返回。</summary>
@@ -689,6 +754,17 @@ public class BridgeController : ControllerBase
     {
         [JsonProperty("command")]
         public string Command { get; set; } = "";
+    }
+
+    public sealed class ChatMessageRequest
+    {
+        /// <summary>群聊发送者昵称（可选）。</summary>
+        [JsonProperty("sender")]
+        public string? Sender { get; set; }
+
+        /// <summary>群聊消息内容。</summary>
+        [JsonProperty("message")]
+        public string Message { get; set; } = "";
     }
 
     public sealed class CreateServerRequest

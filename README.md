@@ -8,7 +8,7 @@
 
 AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露一套**自带鉴权**的桥接 REST API，
 让机器人在聊天中远程执行：实例启停 / 重启 / 强杀、状态与玩家查询、控制台日志与指令、实例创建 / 删除、
-隧道管理信息（FRP 隧道列表 / 运行状态 / 公网连接地址）查询、生命周期事件轮询等操作。
+隧道管理信息（FRP 隧道列表 / 运行状态 / 公网连接地址）查询、生命周期事件轮询、玩家聊天消息拉取等操作。
 
 **开发商**：梦创 ｜ **QQ 交流群**：167017318（问题反馈、功能建议、交流围观均可）
 
@@ -43,9 +43,11 @@ AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露
 | GET | `/bridge/servers/{id}/players` | 在线玩家 |
 | GET | `/bridge/servers/{id}/logs?lines=50` | 控制台日志尾部（≤500 行） |
 | POST | `/bridge/servers/{id}/command` | 控制台指令 `{command}`（受开关与屏蔽规则约束） |
+| POST | `/bridge/servers/{id}/chat` | 将群聊消息发到实例游戏内聊天 `{sender?, message}`（固定生成 `say [群聊] 发送者: 内容`） |
 | POST | `/bridge/servers` | 创建实例 `{name, base_dir?, java_path?, core_path?, min_memory_mb?, max_memory_mb?, args?, stop_command?, agree_eula?, auto_start?}` |
 | DELETE | `/bridge/servers/{id}?deleteFiles=false` | 删除实例（默认禁用，需面板开启） |
 | GET | `/bridge/events?sinceId=0` | 生命周期事件流（AstrBot 轮询推送用） |
+| GET | `/bridge/chat?sinceId=0&limit=200` | 玩家聊天消息流（AstrBot 轮询转发到群聊用） |
 
 ### 隧道与连接地址说明
 
@@ -62,6 +64,24 @@ AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露
   `publicAddresses` 为非 P2P 代理的主连接地址列表。
 - 目前仅解析 TOML 格式配置（`ini`/`cmd` 隧道返回提示信息，与宿主隧道管理页行为一致）；
   P2P（xtcp）隧道的 `remoteAddressMain` 为房间密钥而非可拨号地址。
+
+### 玩家聊天消息流说明
+
+- 插件订阅宿主 `OnServerLogReceived` 控制台日志事件，从中解析标准玩家聊天格式 `<玩家昵称> 消息`
+  （兼容时间戳/线程/级别/`[Not Secure]` 等日志前缀，以及 ANSI 颜色转义序列）。
+- 解析结果**原样保留玩家昵称与消息内容**（仅去掉日志前缀与 ANSI 控制序列，不做裁剪或改写），
+  写入内存聊天流（最多保留最近 1000 条）；由 AstrBot 端通过 `GET /bridge/chat` 轮询拉取，
+  **是否转发到群聊以及转发到哪个群聊由 AstrBot 端的开关与路由配置决定**。
+- `/bridge/chat` 返回 `{ streamId, currentId, latestId, messages: [{ id, time, instanceId, instanceName, player, message }] }`；
+  `streamId` 在桥接/宿主重启后会变化，客户端据此重置游标。
+- 只解析标准玩家聊天，不包含服务器公告（`/say`、`[Server]`）与进退服等普通日志。
+
+### 群聊消息发送到游戏内
+
+- 接口 `POST /bridge/servers/{id}/chat`，请求体 `{ "sender": "群昵称", "message": "消息内容" }`。
+- 插件仅生成固定格式的 `say [群聊] 发送者: 内容` 控制台指令（不会接受任意控制台指令），
+  换行/制表符替换为空格、其余控制字符移除，防止控制台指令注入；发送时记录审计动作 `chat_to_server`。
+- 实例未运行时返回 409；`say` 广播在控制台日志中形如 `[Server] [群聊] ...`，不会被玩家聊天解析器再次识别，因此不会形成转发回环。
 
 示例：
 
