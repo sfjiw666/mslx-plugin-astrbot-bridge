@@ -8,7 +8,8 @@
 
 AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露一套**自带鉴权**的桥接 REST API，
 让机器人在聊天中远程执行：实例启停 / 重启 / 强杀、状态与玩家查询、控制台日志与指令、实例创建 / 删除、
-隧道管理信息（FRP 隧道列表 / 运行状态 / 公网连接地址）查询、生命周期事件轮询、玩家聊天消息拉取等操作。
+隧道管理信息（FRP 隧道列表 / 运行状态 / 公网连接地址）查询、生命周期事件轮询、玩家聊天消息拉取、
+创世神（WorldEdit/FAWE）建筑命令执行等操作。
 
 **开发商**：梦创 ｜ **QQ 交流群**：167017318（问题反馈、功能建议、交流围观均可）
 
@@ -48,6 +49,8 @@ AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露
 | DELETE | `/bridge/servers/{id}?deleteFiles=false` | 删除实例（默认禁用，需面板开启） |
 | GET | `/bridge/events?sinceId=0` | 生命周期事件流（AstrBot 轮询推送用） |
 | GET | `/bridge/chat?sinceId=0&limit=200` | 玩家聊天消息流（AstrBot 轮询转发到群聊用） |
+| GET | `/bridge/servers/{id}/worldedit` | 创世神联动信息（运行状态 / 默认世界 / WorldEdit 插件检测） |
+| POST | `/bridge/servers/{id}/worldedit/exec` | 执行创世神命令序列 `{commands, world?, delay_ms?, wait_ms?}`（命令必须以 `//` 开头） |
 
 ### 隧道与连接地址说明
 
@@ -82,6 +85,16 @@ AstrBot x MSLX 联动插件（MSLX 开服器端）。为 AstrBot 机器人暴露
 - 插件仅生成固定格式的 `say [群聊] 发送者: 内容` 控制台指令（不会接受任意控制台指令），
   换行/制表符替换为空格、其余控制字符移除，防止控制台指令注入；发送时记录审计动作 `chat_to_server`。
 - 实例未运行时返回 409；`say` 广播在控制台日志中形如 `[Server] [群聊] ...`，不会被玩家聊天解析器再次识别，因此不会形成转发回环。
+
+### 创世神（WorldEdit）联动说明
+
+- `POST /bridge/servers/{id}/worldedit/exec` 只接受以 `//` 开头的 WorldEdit 命令（最多 30 条、单条 ≤ 500 字符、禁止换行/控制字符），
+  执行前自动插入 `//world <世界名>`（世界名优先取请求 `world`，否则读取实例 `server.properties` 的 `level-name`）。
+- 在 AstrBot 端以绝对坐标显式设置 `//pos1` / `//pos2` 选区与 `//placement pos1` 放置点，因此控制台无需玩家在线也可执行选区/形状/粘贴等命令。
+- 插件通过 `OnServerLogReceived` 维护按实例分组的最近控制台日志缓冲（`ConsoleLogBuffer`），命令执行后增量读取输出并清洗颜色代码返回，
+  便于机器人判断成功/失败；同一实例的创世神操作使用互斥锁串行执行。
+- **权限控制由 AstrBot 端严格校验管理员（`admin_ids` 必须配置）**；桥接端负责命令范围与格式校验、实例运行状态检查与审计（`worldedit_exec`）。
+- `//schem load` 为异步命令，必要时可适当增大请求的 `wait_ms` 或稍后重试 `//paste`。
 
 示例：
 

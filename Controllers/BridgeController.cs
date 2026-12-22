@@ -21,13 +21,15 @@ public class BridgeController : ControllerBase
     private readonly IInstanceConsoleService _console;
     private readonly BridgeState _state;
     private readonly TunnelService _tunnels;
+    private readonly WorldEditService _worldedit;
 
-    public BridgeController(IInstanceLifecycleService lifecycle, IInstanceConsoleService console, BridgeState state, TunnelService tunnels)
+    public BridgeController(IInstanceLifecycleService lifecycle, IInstanceConsoleService console, BridgeState state, TunnelService tunnels, WorldEditService worldedit)
     {
         _lifecycle = lifecycle;
         _console = console;
         _state = state;
         _tunnels = tunnels;
+        _worldedit = worldedit;
     }
 
     // ==================== 基础 ====================
@@ -181,6 +183,56 @@ public class BridgeController : ControllerBase
         if (!sent) return JsonError(400, "聊天消息发送失败（实例可能不支持标准输入）");
 
         return JsonMessage($"已将群聊消息发送到实例 [{server.Name}] 的游戏内聊天");
+    }
+
+    // ==================== 创世神（WorldEdit）建筑联动 ====================
+
+    /// <summary>获取实例的创世神（WorldEdit）联动信息：运行状态、默认世界、插件检测。</summary>
+    [HttpGet("servers/{id:long}/worldedit")]
+    public IActionResult GetWorldEditInfo(long id)
+    {
+        var auth = _state.AuthorizeBridgeRequest(HttpContext);
+        if (auth.Code != BridgeState.AuthCode.Allowed) return AuthError(auth);
+
+        var server = FindServer(id, out var err);
+        if (server == null) return err!;
+        var (status, _) = _lifecycle.GetServerStatus((uint)server.ID);
+        return Json(_worldedit.GetInfo(server, status == 2));
+    }
+
+    /// <summary>执行创世神（WorldEdit）命令序列（自动设置世界上下文并收集控制台输出）。</summary>
+    [HttpPost("servers/{id:long}/worldedit/exec")]
+    public async Task<IActionResult> WorldEditExec(long id, [FromBody] WorldEditExecRequest? request)
+    {
+        var auth = _state.AuthorizeBridgeRequest(HttpContext);
+        if (auth.Code != BridgeState.AuthCode.Allowed) return AuthError(auth);
+
+        if (request == null || request.Commands == null || request.Commands.Count == 0)
+            return JsonError(400, "缺少 commands 字段");
+
+        var server = FindServer(id, out var err);
+        if (server == null) return err!;
+        var instanceId = (uint)server.ID;
+        var (status, _) = _lifecycle.GetServerStatus(instanceId);
+        if (status != 2) return JsonError(409, $"实例 [{server.Name}] 当前未在运行，无法执行创世神操作");
+
+        int delayMs = Math.Clamp(request.DelayMs ?? 100, 0, 2000);
+        int waitMs = Math.Clamp(request.WaitMs ?? 400, 0, 5000);
+        var result = await _worldedit.ExecuteAsync(server, request.World, request.Commands, delayMs, waitMs);
+
+        string auditDetail = string.Join(" | ", request.Commands.Take(3));
+        if (request.Commands.Count > 3) auditDetail += $" ...({request.Commands.Count})";
+        _state.RecordAudit("worldedit_exec", instanceId, result.Ok, auth.ClientIp, "bridge", auditDetail);
+
+        if (!result.Ok) return JsonError(400, result.Error);
+        return Json(new
+        {
+            accepted = true,
+            world = result.World,
+            worldEditInstalled = WorldEditService.IsWorldEditInstalled(server),
+            executed = result.Executed,
+            logs = result.Logs
+        });
     }
 
     // ==================== 事件流 ====================
@@ -765,6 +817,25 @@ public class BridgeController : ControllerBase
         /// <summary>群聊消息内容。</summary>
         [JsonProperty("message")]
         public string Message { get; set; } = "";
+    }
+
+    public sealed class WorldEditExecRequest
+    {
+        /// <summary>要执行的 WorldEdit 命令列表（必须以 // 开头）。</summary>
+        [JsonProperty("commands")]
+        public List<string>? Commands { get; set; }
+
+        /// <summary>世界名覆盖（可选，默认读取 server.properties 的 level-name）。</summary>
+        [JsonProperty("world")]
+        public string? World { get; set; }
+
+        /// <summary>命令之间的间隔毫秒数（0-2000，默认 100）。</summary>
+        [JsonProperty("delay_ms")]
+        public int? DelayMs { get; set; }
+
+        /// <summary>最后一条命令后等待并收集日志的毫秒数（0-5000，默认 400）。</summary>
+        [JsonProperty("wait_ms")]
+        public int? WaitMs { get; set; }
     }
 
     public sealed class CreateServerRequest

@@ -22,8 +22,9 @@ public class MSLXPluginEntry : IPlugin
     public string Name => "AstrBot 联动桥接";
     public string Description =>
         "为 AstrBot 机器人提供安全的远程控制桥接 API：在聊天中用自然语言即可启动/停止/重启服务器、查询状态与玩家、" +
-        "读取隧道管理信息与服务器公网地址、创建实例、发送控制台指令，并可在实例生命周期事件、玩家聊天与群聊之间双向同步消息。";
-    public string Version => "1.3.0";
+        "读取隧道管理信息与服务器公网地址、创建实例、发送控制台指令、联动创世神（WorldEdit/FAWE）帮助管理员造建筑，" +
+        "并可在实例生命周期事件、玩家聊天与群聊之间双向同步消息。";
+    public string Version => "1.4.0";
     public string Icon => "icon.png";
     public string MinSDKVersion => "1.7.6";
     public string Developer => "sfjiw";
@@ -71,6 +72,8 @@ public class MSLXPluginEntry : IPlugin
     {
         services.AddSingleton<BridgeState>();
         services.AddSingleton<TunnelService>();
+        services.AddSingleton<ConsoleLogBuffer>();
+        services.AddSingleton<WorldEditService>();
     }
 
     // ============ 事件处理（宿主主线程同步调用，一切耗时逻辑丢入 Task.Run） ============
@@ -116,13 +119,16 @@ public class MSLXPluginEntry : IPlugin
     {
         try
         {
+            // 缓存最近控制台日志，供创世神命令执行后增量读取反馈
+            Services.GetRequiredService<ConsoleLogBuffer>().Append(e.InstanceId, e.LogLine);
+
             if (!PlayerChatParser.TryParse(e.LogLine, out var player, out var message)) return;
             var state = Services.GetRequiredService<BridgeState>();
             state.AppendChat(e.InstanceId, player, message, e.Timestamp);
         }
         catch (Exception ex)
         {
-            SDK.MSLX.Logger.Warn($"[AstrBotBridge] 解析玩家聊天失败: {ex.Message}");
+            SDK.MSLX.Logger.Warn($"[AstrBotBridge] 处理控制台日志事件失败: {ex.Message}");
         }
     }
 
